@@ -399,6 +399,10 @@ function forwardHttps(
 
     // Pass headers through unmodified except the idem control headers, which are
     // internal to the proxy and must not leak upstream. NO body/token rewriting.
+    // `x-idem-target` is in that set too: the tunnel's upstream comes from the
+    // CONNECT authority, never from the header, so forwarding it would leak the
+    // proxy-control origin to the real site (parity with the plaintext proxy's
+    // forward(), which strips the same list).
     // Proxy-Authorization is hop-by-hop per RFC 7230 §6.1 and is stripped here for
     // parity with the plaintext proxy's forward() — a proxy must not forward it
     // upstream. (The browser's end-to-end HTTPS request does not normally carry
@@ -407,6 +411,7 @@ function forwardHttps(
     delete outHeaders[IDEM_KEY_HEADER];
     delete outHeaders[IDEM_API_KEY_HEADER];
     delete outHeaders["x-idem-label"];
+    delete outHeaders["x-idem-target"];
     delete outHeaders["proxy-connection"];
     delete outHeaders["proxy-authorization"];
     outHeaders.host = url.host;

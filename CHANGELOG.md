@@ -4,6 +4,58 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-10
+
+Correctness and configuration-honesty release. Three CLI paths silently ran a
+different mode than the one the operator asked for: a value-taking flag with no
+value (or a non-numeric numeric flag) downgraded the requested auth, TTL or
+upstream-timeout bound to "off", and `idemstep proxy --api-keys` served an
+unauthenticated proxy while the operator believed it was key-protected. On the
+exactly-once path, a same-key duplicate arriving between the proxy's
+network-commit and the wrapper's `setResult` replayed `undefined` instead of the
+in-flight result. The CONNECT tunnel also forwarded the `x-idem-target`
+proxy-control header to the real HTTPS site, which the plaintext forward strips.
+
+### Fixed
+
+- **A flag value the CLI cannot honor is a usage error.** `parseArgs` consumed
+  every value with a raw `argv[++i]` and never validated it. `hosted
+  --api-keys` (no value) yielded `undefined`, which reads as "flag not passed",
+  and started a single-tenant, unauthenticated proxy on `0.0.0.0`; `proxy
+  --store` silently ran without persistence. A non-numeric numeric value became
+  `NaN`, which every downstream guard reads as "off": `--ttl 10s` kept keys
+  forever and `--upstream-timeout 30s` dropped the v0.7.0 idle-forward bound
+  that keeps a stalled backend from leaking a poison-pending record. Flags now
+  take their value through `takeValue` / `takeNumber`, which reject a missing
+  value and a negative/non-finite number with a message naming the flag
+  (`--port 0`, `--ttl 0`, `--prune-interval 0` and `--upstream-timeout 0` stay
+  legal where the help documents them as "off"/"keep forever").
+
+- **`idemstep proxy` rejects `--api-keys` instead of ignoring it.** The flag is
+  parsed for every command and documented as `(hosted only)`, but the `proxy`
+  branch never read it and called `startProxy` without an `authorizeKey` hook —
+  the proxy forwarded every request with no credential check while the operator
+  believed it was key-protected. `proxy` now exits 1 with a pointer to
+  `idemstep hosted --api-keys SPEC`; the `hosted` path is unchanged.
+
+- **A duplicate replays `fn`'s result after the proxy's network-commit.**
+  `IdemStore.commit` dropped the in-flight promise, and the proxy commits a key
+  without a result as soon as the upstream response lands (while `fn` is still
+  running). A same-key duplicate in that window took `idemStep`'s committed fast
+  path and replayed `undefined`. The commit now keeps the in-flight handle until
+  the winning wrapper publishes the result, and `idemStep` consults the
+  in-flight call before falling back to a committed record whose result is still
+  absent, so the duplicate resolves with the real value. A `fn` that genuinely
+  returns `undefined` still replays `undefined`.
+
+- **The CONNECT tunnel strips `x-idem-target`.** The plaintext forward deletes
+  it with the other idem control headers, but `forwardHttps` stopped after
+  `x-idem-label`, so a tunneled request leaked the proxy's intended upstream
+  origin to the real HTTPS site. The tunnel resolves its upstream from the
+  CONNECT authority and now strips the header too.
+
+[0.14.0]: https://github.com/SuperMarioYL/idemstep/releases/tag/v0.14.0
+
 ## [0.13.0] - 2026-11-03
 
 Correctness release for the exactly-once core, plus the remaining version-metadata

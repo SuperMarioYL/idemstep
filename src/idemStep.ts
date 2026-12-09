@@ -49,18 +49,31 @@ export async function idemStep<T>(
   const store = options.store ?? defaultStore;
 
   // Fast path: this logical action already committed — replay, do not re-run.
+  // Only a *published* result is replayable. On the shared-store path the proxy
+  // commits the key when the upstream response lands (without a result) while
+  // `fn` is still running, so a committed record whose result is still
+  // undefined must fall through to the in-flight handle below instead of
+  // replaying `undefined`.
   const existing = store.get(key);
-  if (existing?.status === "committed") {
+  if (existing?.status === "committed" && existing.result !== undefined) {
     return existing.result as T;
   }
 
   // A `pending` record with an in-flight promise means another call for this
   // key is *currently* running `fn`. Coalesce onto it rather than firing the
   // side effect a second time — this is what makes concurrent same-key retries
-  // (a self-healing harness re-driving a slow submit) exactly-once.
+  // (a self-healing harness re-driving a slow submit) exactly-once. The same
+  // handle covers a record the proxy already committed but whose winner has not
+  // yet published fn's value: awaiting it replays the real result.
   const inflight = store.getInflight(key);
   if (inflight) {
     return inflight as Promise<T>;
+  }
+
+  // Committed with no published result and nothing in flight: `fn`'s own return
+  // value was `undefined`, which is the value to replay.
+  if (existing?.status === "committed") {
+    return existing.result as T;
   }
 
   // We are the winning call: claim the key, run `fn` exactly once, and publish
@@ -80,6 +93,10 @@ export async function idemStep<T>(
       // instead of fn's real return value.
       store.commit(key, result);
       store.setResult(key, result);
+      // The result is published: release the in-flight handle so a settled
+      // record does not keep the promise alive (commit() deliberately keeps it
+      // until now, see IdemStore.commit).
+      store.clearInflight(key);
       return result;
     } catch (err) {
       // Release the record before rethrowing — but only while it is still

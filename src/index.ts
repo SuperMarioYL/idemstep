@@ -70,21 +70,57 @@ interface ParsedArgs {
   upstreamTimeoutMs?: number;
 }
 
+/**
+ * Read the value that follows a value-taking flag. A flag at the end of argv
+ * (or immediately followed by another flag) has no value; silently accepting
+ * that used to downgrade the command to a mode the operator did not ask for —
+ * `hosted --api-keys` started a single-tenant, unauthenticated proxy and
+ * `proxy --store` ran without persistence — so it is a usage error now.
+ */
+function takeValue(argv: string[], i: number, flag: string): string {
+  const value = argv[i + 1];
+  if (value === undefined || value.startsWith("-")) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
+}
+
+/**
+ * Read the numeric value that follows a numeric flag. `Number("10s")` is NaN,
+ * and every downstream guard reads NaN as "off": the store kept committed keys
+ * forever (`ttlMs > 0` is false) and the proxy dropped the v0.7.0 idle-forward
+ * bound (`upstreamTimeoutMs > 0` is false). That silent downgrade is a usage
+ * error, not a default. `0` stays legal where the help documents it as
+ * "off" / "keep forever".
+ */
+function takeNumber(argv: string[], i: number, flag: string, unit?: string): number {
+  const raw = takeValue(argv, i, flag);
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(
+      `${flag} expects a non-negative number${unit ? ` of ${unit}` : ""}, got "${raw}"`,
+    );
+  }
+  return value;
+}
+
 function parseArgs(argv: string[]): ParsedArgs {
   const out: ParsedArgs = { help: false, https: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") out.help = true;
     else if (arg === "--version" || arg === "-v") out.version = true;
-    else if (arg === "--port" || arg === "-p") out.port = Number(argv[++i]);
-    else if (arg === "--host") out.host = argv[++i];
-    else if (arg === "--store" || arg === "-s") out.store = argv[++i];
-    else if (arg === "--ttl" || arg === "-t") out.ttlMs = Number(argv[++i]);
+    else if (arg === "--port" || arg === "-p") out.port = takeNumber(argv, i, "--port");
+    else if (arg === "--host") out.host = takeValue(argv, i, "--host");
+    else if (arg === "--store" || arg === "-s") out.store = takeValue(argv, i, "--store");
+    else if (arg === "--ttl" || arg === "-t") out.ttlMs = takeNumber(argv, i, "--ttl", "milliseconds");
     else if (arg === "--https") out.https = true;
-    else if (arg === "--api-keys") out.apiKeys = argv[++i];
-    else if (arg === "--prune-interval") out.pruneIntervalMs = Number(argv[++i]);
-    else if (arg === "--upstream-timeout") out.upstreamTimeoutMs = Number(argv[++i]);
-    else if (!arg.startsWith("-") && out.command === undefined) out.command = arg;
+    else if (arg === "--api-keys") out.apiKeys = takeValue(argv, i, "--api-keys");
+    else if (arg === "--prune-interval") {
+      out.pruneIntervalMs = takeNumber(argv, i, "--prune-interval", "milliseconds");
+    } else if (arg === "--upstream-timeout") {
+      out.upstreamTimeoutMs = takeNumber(argv, i, "--upstream-timeout", "milliseconds");
+    } else if (!arg.startsWith("-") && out.command === undefined) out.command = arg;
   }
   return out;
 }
@@ -269,6 +305,20 @@ async function main(): Promise<void> {
   }
 
   if (args.command === "proxy") {
+    // `proxy` is single-tenant by design: its startProxy call below passes no
+    // authorizeKey, so it forwards every request without an auth check. Silently
+    // ignoring --api-keys here let an operator who asked for key isolation run
+    // the same open relay the flag exists to prevent; reject instead of
+    // pretending (the flag is documented as hosted-only; wiring multi-tenant
+    // auth into `proxy` would be a new feature).
+    if (args.apiKeys !== undefined) {
+      process.stderr.write(
+        "idemstep proxy: --api-keys is only supported by `hosted`; " +
+          "use `idemstep hosted --api-keys SPEC` for a key-authenticated proxy\n",
+      );
+      process.exitCode = 1;
+      return;
+    }
     // v0.8.0: surface durable-store errors on first occurrence DURING
     // operation (not only at startup). The store invokes this onError in
     // persist()'s catch the first time a write fails mid-session, and in

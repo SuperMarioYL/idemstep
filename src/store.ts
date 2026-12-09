@@ -231,9 +231,14 @@ export class IdemStore {
     record.status = "committed";
     if (result !== undefined) record.result = result;
     record.committedAt = Date.now();
-    // The action has settled — drop the in-flight handle so the record can be
-    // garbage-collected cleanly and never lingers as a stale promise.
-    record.inflight = undefined;
+    // The in-flight handle is deliberately KEPT: the proxy commits a key the
+    // moment the upstream response lands, i.e. while `fn` is still running, so
+    // dropping the handle here would leave a same-key duplicate between that
+    // network-commit and the wrapper's setResult with a committed record whose
+    // result is still undefined — the duplicate took the committed fast path and
+    // replayed `undefined`. The owning wrapper clears the handle after it
+    // publishes fn's real result (or on its reject path), so a settled record
+    // never retains the promise.
     this.persist();
     return record;
   }
